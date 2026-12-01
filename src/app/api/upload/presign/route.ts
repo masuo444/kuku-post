@@ -2,19 +2,18 @@ export const dynamic = "force-dynamic";
 
 import { NextRequest, NextResponse } from "next/server";
 import { createPresignedUploadUrl } from "@/lib/r2";
+import { authorizeUpload } from "@/lib/metadata";
 
 export async function POST(request: NextRequest) {
   try {
-    const { r2Key, contentType } = await request.json();
-
-    if (!r2Key) {
-      return NextResponse.json({ error: "Missing r2Key" }, { status: 400 });
+    const body = await request.json().catch(() => null);
+    const auth = await authorizeUpload(body?.transferId, body?.uploadSecret, body?.r2Key);
+    if (!auth?.file) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
-    const url = await createPresignedUploadUrl(
-      r2Key,
-      contentType || "application/octet-stream"
-    );
+    // Content-Type comes from server-side metadata, not the request.
+    const url = await createPresignedUploadUrl(auth.file.r2Key, auth.file.mimeType);
 
     return NextResponse.json({ url });
   } catch (err) {

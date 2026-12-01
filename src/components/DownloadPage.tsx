@@ -93,7 +93,7 @@ export function DownloadPage({ token }: Props) {
                   <p className="text-[13px] text-ink truncate">{file.filename}</p>
                   <p className="text-[11px] text-ink-light">{formatFileSize(file.sizeBytes)}<span className="mx-1.5 text-border">·</span>{getFileType(file.filename)}</p>
                 </div>
-                <a href={`/api/download/${token}/zip?file=${file.r2Key}`} className="shrink-0 p-1.5 rounded-md text-ink-light hover:text-accent transition-colors opacity-0 group-hover:opacity-100">
+                <a href={`/api/download/${token}/zip?file=${encodeURIComponent(file.r2Key)}`} className="shrink-0 p-1.5 rounded-md text-ink-light hover:text-accent transition-colors opacity-0 group-hover:opacity-100">
                   <DownloadIcon className="w-3.5 h-3.5" />
                 </a>
               </div>

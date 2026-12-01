@@ -6,6 +6,21 @@ import { PassThrough, Readable } from "stream";
 import { getTransferByToken } from "@/lib/metadata";
 import { getObject } from "@/lib/r2";
 
+// Entry names inside the ZIP: no directories, no "..", no absolute paths (zip-slip on extract).
+function zipEntryName(name: string, used: Set<string>): string {
+  let base = name.replace(/[\u0000-\u001f\u007f]/g, "").split(/[\\/]/).pop() || "";
+  base = base.replace(/^\.+/, "").trim() || "file";
+  let candidate = base;
+  let n = 1;
+  while (used.has(candidate.toLowerCase())) {
+    const dot = base.lastIndexOf(".");
+    candidate = dot > 0 ? `${base.slice(0, dot)} (${n})${base.slice(dot)}` : `${base} (${n})`;
+    n++;
+  }
+  used.add(candidate.toLowerCase());
+  return candidate;
+}
+
 type RouteContext = { params: Promise<{ token: string }> };
 
 export async function GET(request: NextRequest, context: RouteContext) {
@@ -15,7 +30,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
 
     const meta = await getTransferByToken(token);
 
-    if (!meta) {
+    if (!meta || meta.sealed === false) {
       return NextResponse.json({ error: "Not found" }, { status: 404 });
     }
 
@@ -43,6 +58,8 @@ export async function GET(request: NextRequest, context: RouteContext) {
       return new NextResponse(webStream, {
         headers: {
           "Content-Type": file.mimeType || "application/octet-stream",
+          "X-Content-Type-Options": "nosniff",
+          "Content-Security-Policy": "default-src 'none'; sandbox",
           "Content-Disposition": `attachment; filename="${encodedFilename}"; filename*=UTF-8''${encodedFilename}`,
           ...(file.sizeBytes ? { "Content-Length": String(file.sizeBytes) } : {}),
         },
@@ -58,11 +75,12 @@ export async function GET(request: NextRequest, context: RouteContext) {
     const archive = archiver("zip", { zlib: { level: 5 } });
     archive.pipe(passThrough);
 
+    const usedNames = new Set<string>();
     for (const file of meta.files) {
       const r2Response = await getObject(file.r2Key);
       if (r2Response.Body) {
         const bodyStream = r2Response.Body as Readable;
-        archive.append(bodyStream, { name: file.filename });
+        archive.append(bodyStream, { name: zipEntryName(file.filename, usedNames) });
       }
     }
 
@@ -73,6 +91,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
       headers: {
         "Content-Type": "application/zip",
         "Content-Disposition": `attachment; filename="kuku-files.zip"`,
+        "X-Content-Type-Options": "nosniff",
       },
     });
   } catch (err) {

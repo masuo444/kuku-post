@@ -16,13 +16,16 @@ const MAX_FILE_SIZE = 1 * 1024 * 1024 * 1024;
 const MAX_FILES = 10;
 const MAX_TOTAL_SIZE = 2 * 1024 * 1024 * 1024;
 
-type UploadUrlInfo = { filename: string; r2Key: string; multipart: boolean };
+type UploadUrlInfo = { filename: string; r2Key: string; contentType: string; multipart: boolean };
+type UploadAuth = { transferId: string; uploadSecret: string };
 
-async function uploadViaProxy(file: File, r2Key: string, onProgress: (pct: number) => void): Promise<void> {
+async function uploadViaProxy(file: File, r2Key: string, auth: UploadAuth, onProgress: (pct: number) => void): Promise<void> {
   return new Promise((resolve, reject) => {
     const formData = new FormData();
     formData.append("file", file);
     formData.append("r2Key", r2Key);
+    formData.append("transferId", auth.transferId);
+    formData.append("uploadSecret", auth.uploadSecret);
     const xhr = new XMLHttpRequest();
     xhr.open("POST", "/api/upload/proxy");
     xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(Math.round((e.loaded / e.total) * 100)); };
@@ -32,17 +35,17 @@ async function uploadViaProxy(file: File, r2Key: string, onProgress: (pct: numbe
   });
 }
 
-async function uploadDirect(file: File, r2Key: string, onProgress: (pct: number) => void): Promise<void> {
+async function uploadDirect(file: File, r2Key: string, contentType: string, auth: UploadAuth, onProgress: (pct: number) => void): Promise<void> {
   const res = await fetch("/api/upload/presign", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ r2Key, contentType: file.type || "application/octet-stream" }),
+    body: JSON.stringify({ ...auth, r2Key }),
   });
   if (!res.ok) throw new Error("Failed to get presigned URL");
   const { url } = await res.json();
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("PUT", url);
-    xhr.setRequestHeader("Content-Type", file.type || "application/octet-stream");
+    xhr.setRequestHeader("Content-Type", contentType);
     xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(Math.round((e.loaded / e.total) * 100)); };
     xhr.onload = () => { if (xhr.status >= 200 && xhr.status < 300) { onProgress(100); resolve(); } else reject(new Error(`Direct upload failed: ${xhr.status}`)); };
     xhr.onerror = () => reject(new Error("Direct upload error"));
@@ -50,10 +53,10 @@ async function uploadDirect(file: File, r2Key: string, onProgress: (pct: number)
   });
 }
 
-async function uploadMultipart(file: File, r2Key: string, onProgress: (pct: number) => void): Promise<void> {
+async function uploadMultipart(file: File, r2Key: string, auth: UploadAuth, onProgress: (pct: number) => void): Promise<void> {
   const createRes = await fetch("/api/upload/multipart", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ action: "create", r2Key, contentType: file.type || "application/octet-stream" }),
+    body: JSON.stringify({ ...auth, action: "create", r2Key }),
   });
   if (!createRes.ok) throw new Error("Failed to create multipart upload");
   const { uploadId } = await createRes.json();
@@ -67,7 +70,7 @@ async function uploadMultipart(file: File, r2Key: string, onProgress: (pct: numb
     const blob = file.slice(start, end);
     const presignRes = await fetch("/api/upload/multipart", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "presign-part", r2Key, uploadId, partNumber }),
+      body: JSON.stringify({ ...auth, action: "presign-part", r2Key, uploadId, partNumber }),
     });
     if (!presignRes.ok) throw new Error(`Failed to presign part ${partNumber}`);
     const { url } = await presignRes.json();
@@ -81,16 +84,16 @@ async function uploadMultipart(file: File, r2Key: string, onProgress: (pct: numb
   }
   const completeRes = await fetch("/api/upload/multipart", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ action: "complete", r2Key, uploadId, parts }),
+    body: JSON.stringify({ ...auth, action: "complete", r2Key, uploadId, parts }),
   });
   if (!completeRes.ok) throw new Error("Failed to complete multipart upload");
   onProgress(100);
 }
 
-async function smartUpload(file: File, r2Key: string, onProgress: (pct: number) => void): Promise<void> {
-  if (file.size <= PROXY_LIMIT) return uploadViaProxy(file, r2Key, onProgress);
-  else if (file.size <= MULTIPART_THRESHOLD) return uploadDirect(file, r2Key, onProgress);
-  else return uploadMultipart(file, r2Key, onProgress);
+async function smartUpload(file: File, info: UploadUrlInfo, auth: UploadAuth, onProgress: (pct: number) => void): Promise<void> {
+  if (file.size <= PROXY_LIMIT) return uploadViaProxy(file, info.r2Key, auth, onProgress);
+  else if (file.size <= MULTIPART_THRESHOLD) return uploadDirect(file, info.r2Key, info.contentType, auth, onProgress);
+  else return uploadMultipart(file, info.r2Key, auth, onProgress);
 }
 
 const characters = [
@@ -137,15 +140,16 @@ export default function UploadPage() {
         body: JSON.stringify({ files: files.map((f) => ({ name: f.file.name, size: f.file.size, type: f.file.type })), expiryDays }),
       });
       if (!initRes.ok) throw new Error("Init failed");
-      const { transferId, uploadUrls } = await initRes.json();
+      const { transferId, uploadSecret, uploadUrls } = await initRes.json();
+      const auth: UploadAuth = { transferId, uploadSecret };
       await Promise.all(
         (uploadUrls as UploadUrlInfo[]).map(async (info, index) => {
-          await smartUpload(files[index].file, info.r2Key, (pct) => updateProgress(index, pct));
+          await smartUpload(files[index].file, info, auth, (pct) => updateProgress(index, pct));
         })
       );
       const completeRes = await fetch("/api/upload/complete", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ transferId }),
+        body: JSON.stringify(auth),
       });
       if (!completeRes.ok) throw new Error("Complete failed");
       const { shareToken, fileCount, totalSize, expiresAt } = await completeRes.json();
