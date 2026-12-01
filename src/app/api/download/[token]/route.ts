@@ -10,7 +10,8 @@ export async function GET(_request: NextRequest, context: RouteContext) {
     const { token } = await context.params;
     const meta = await getTransferByToken(token);
 
-    if (!meta) {
+    // sealed === false: upload still in progress / never verified
+    if (!meta || meta.sealed === false) {
       return NextResponse.json({ error: "Not found" }, { status: 404 });
     }
 

@@ -1,37 +1,27 @@
 export const dynamic = "force-dynamic";
 
 import { NextRequest, NextResponse } from "next/server";
-import { getTransferById } from "@/lib/metadata";
-import { completeMultipartUpload } from "@/lib/r2";
-
-type MultipartInfo = {
-  r2Key: string;
-  uploadId: string;
-  parts: { PartNumber: number; ETag: string }[];
-};
+import { authorizeUpload, getObjectSize, saveTransfer } from "@/lib/metadata";
 
 export async function POST(request: NextRequest) {
   try {
-    const { transferId, multipartUploads } = await request.json();
+    const body = await request.json().catch(() => null);
+    const auth = await authorizeUpload(body?.transferId, body?.uploadSecret);
+    if (!auth) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+    const { meta } = auth;
 
-    if (!transferId) {
-      return NextResponse.json({ error: "Missing transferId" }, { status: 400 });
+    // Verify every object exists with exactly the declared size (declared sizes are
+    // what the 1GB/2GB limits were checked against at init).
+    const sizes = await Promise.all(meta.files.map((f) => getObjectSize(f.r2Key)));
+    const bad = meta.files.some((f, i) => sizes[i] !== f.sizeBytes);
+    if (bad) {
+      return NextResponse.json({ error: "Upload incomplete or size mismatch" }, { status: 400 });
     }
 
-    // Complete any multipart uploads
-    if (multipartUploads && Array.isArray(multipartUploads)) {
-      await Promise.all(
-        multipartUploads.map((mp: MultipartInfo) =>
-          completeMultipartUpload(mp.r2Key, mp.uploadId, mp.parts)
-        )
-      );
-    }
-
-    const meta = await getTransferById(transferId);
-
-    if (!meta) {
-      return NextResponse.json({ error: "Transfer not found" }, { status: 404 });
-    }
+    meta.sealed = true;
+    await saveTransfer(meta);
 
     const totalSize = meta.files.reduce((sum, f) => sum + f.sizeBytes, 0);
 
